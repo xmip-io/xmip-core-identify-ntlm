@@ -81,7 +81,7 @@ pub struct Ntlm;
 
 impl TransportIdentifier for Ntlm {
     fn mechanism(&self) -> Mechanism {
-        xcore::mechanism::ntlm()
+        identify::mechanism::ntlm()
     }
 
     fn identify(&self, arrival: &StreamArrival<'_>) -> Result<Option<Presented>, IdentifyError> {
