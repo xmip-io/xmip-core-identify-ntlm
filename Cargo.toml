@@ -3,7 +3,7 @@ name = "xmip-core-identify-ntlm"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-identify-ntlm"
+repository = "https://github.com/xmip-io/xmip-core-identify-ntlm"
 description = "Identify by ntlm: reads the user, domain and workstation of an NTLM AUTHENTICATE (type 3) message, unverified, with the message riding as proof for the second gate. A xmip-core-identify technology."
 publish.workspace = true
 
