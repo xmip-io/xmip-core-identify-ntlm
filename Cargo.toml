@@ -19,7 +19,10 @@ context = { workspace = true }
 xcore = { workspace = true }
 # The NTLM message layout, which the claim is read out of.
 ntlm = { workspace = true }
-# The estate's base 64 (RFC 4648), which the credential travels in.
+
+[dev-dependencies]
+# The estate's base 64 (RFC 4648), which a test's credential travels in; the
+# identifier decodes it through identify, which refuses it without its text.
 codec = { workspace = true }
 
 [lints]

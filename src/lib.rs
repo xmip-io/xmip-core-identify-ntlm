@@ -1,4 +1,7 @@
 #![forbid(unsafe_code)]
+// A Party's bytes and text are read here: every offset, length and index is
+// checked and refused when it does not fit, never wrapped or a panic.
+#![warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 //! Identify by ntlm: the user and domain of an NTLM AUTHENTICATE message,
 //! read and not verified.
@@ -99,8 +102,7 @@ impl TransportIdentifier for Ntlm {
             return Ok(None);
         }
 
-        let bytes = codec::base64::decode(encoded)
-            .map_err(|_| IdentifyError::new("the NTLM message is not base64"))?;
+        let bytes = identify::decode_proof(encoded, "NTLM message")?;
         if negotiate && !bytes.starts_with(SIGNATURE) {
             return Ok(None);
         }
@@ -232,7 +234,10 @@ mod tests {
         let proof = claim
             .proof(evidence::NTLM_AUTHENTICATE)
             .expect("the claim should carry the message as proof");
-        assert_eq!(properties[0].1, format!("NTLM {proof}"));
+        assert_eq!(
+            arrival.property(HTTP_AUTHORIZATION),
+            Some(format!("NTLM {proof}").as_str())
+        );
     }
 
     #[test]
@@ -372,7 +377,10 @@ mod tests {
         // The names read whole; only the NT response is made to point away.
         let mut astray = authenticate_answering("jane", "PARTYX", "WS01", &answering(None, false));
         // The NtChallengeResponse's BufferOffset, at 24 ([MS-NLMP] 2.2.1.3).
-        astray[24..28].copy_from_slice(&0x00FF_FFFFu32.to_le_bytes());
+        astray
+            .get_mut(24..28)
+            .expect("an AUTHENTICATE should hold its NT response's offset")
+            .copy_from_slice(&0x00FF_FFFFu32.to_le_bytes());
         let properties = authorization("NTLM", &astray);
         let arrival = StreamArrival::new(Arriving::Pushed, "https://x/in", &properties);
         let failure = Ntlm
@@ -449,7 +457,11 @@ mod tests {
 
     #[test]
     fn a_truncated_type_3_is_an_error_naming_where_it_stopped() {
-        let properties = authorization("NTLM", &authenticate("jane", "PARTYX", "WS01")[..40]);
+        let whole = authenticate("jane", "PARTYX", "WS01");
+        let cut = whole
+            .get(..40)
+            .expect("an AUTHENTICATE should be longer than forty bytes");
+        let properties = authorization("NTLM", cut);
         let arrival = StreamArrival::new(Arriving::Pushed, "https://x/in", &properties);
 
         let failure = Ntlm
