@@ -1,4 +1,7 @@
 #![forbid(unsafe_code)]
+// A Party's bytes and text are read here: every offset, length and index is
+// checked and refused when it does not fit, never wrapped or a panic.
+#![warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 //! Identify by ntlm: the user and domain of an NTLM AUTHENTICATE message,
 //! read and not verified.
@@ -99,8 +102,7 @@ impl TransportIdentifier for Ntlm {
             return Ok(None);
         }
 
-        let bytes = codec::base64::decode(encoded)
-            .map_err(|_| IdentifyError::new("the NTLM message is not base64"))?;
+        let bytes = identify::decode_proof(encoded, "NTLM message")?;
         if negotiate && !bytes.starts_with(SIGNATURE) {
             return Ok(None);
         }
@@ -209,7 +211,10 @@ mod tests {
         let properties = authorization("NTLM", &authenticate("jane", "PARTYX", "WS01"));
         let arrival = StreamArrival::new(Arriving::Pushed, "https://x/in", &properties);
 
-        let claim = Ntlm.identify(&arrival).expect("read").expect("a claim");
+        let claim = Ntlm
+            .identify(&arrival)
+            .expect("the arrival should be read")
+            .expect("the arrival should carry a claim");
 
         assert_eq!(claim.value, "jane");
         assert_eq!(claim.established, Established::Passed);
@@ -226,8 +231,13 @@ mod tests {
                 ),
             ]
         );
-        let proof = claim.proof(evidence::NTLM_AUTHENTICATE).expect("proof");
-        assert_eq!(properties[0].1, format!("NTLM {proof}"));
+        let proof = claim
+            .proof(evidence::NTLM_AUTHENTICATE)
+            .expect("the claim should carry the message as proof");
+        assert_eq!(
+            arrival.property(HTTP_AUTHORIZATION),
+            Some(format!("NTLM {proof}").as_str())
+        );
     }
 
     #[test]
@@ -235,13 +245,20 @@ mod tests {
         let properties = authorization("Negotiate", &authenticate("jane", "", ""));
         let arrival = StreamArrival::new(Arriving::Pushed, "https://x/in", &properties);
 
-        let claim = Ntlm.identify(&arrival).expect("read").expect("a claim");
+        let claim = Ntlm
+            .identify(&arrival)
+            .expect("the arrival should be read")
+            .expect("the arrival should carry a claim");
         assert_eq!(claim.value, "jane");
         assert_eq!(claim.evidence, [] as [(String, String); 0]);
 
         let properties = authorization("Negotiate", &[0x60, 0x06, 0x06, 0x04, 0x2b, 0x06]);
         let arrival = StreamArrival::new(Arriving::Pushed, "https://x/in", &properties);
-        assert!(Ntlm.identify(&arrival).expect("read").is_none());
+        assert!(
+            Ntlm.identify(&arrival)
+                .expect("the arrival should be read")
+                .is_none()
+        );
     }
 
     #[test]
@@ -249,7 +266,10 @@ mod tests {
         let properties = authorization("NTLM", &authenticate("Jane", "Party-X.Example", ""));
         let arrival = StreamArrival::new(Arriving::Pushed, "https://x/in", &properties);
 
-        let claim = Ntlm.identify(&arrival).expect("read").expect("a claim");
+        let claim = Ntlm
+            .identify(&arrival)
+            .expect("the arrival should be read")
+            .expect("the arrival should carry a claim");
 
         assert_eq!(claim.value, "Jane", "the value stays the user");
         assert_eq!(
@@ -270,7 +290,10 @@ mod tests {
             let properties = authorization("NTLM", &authenticate("jane", domain, "WS01"));
             let arrival = StreamArrival::new(Arriving::Pushed, "https://x/in", &properties);
 
-            let claim = Ntlm.identify(&arrival).expect("read").expect("a claim");
+            let claim = Ntlm
+                .identify(&arrival)
+                .expect("the arrival should be read")
+                .expect("the arrival should carry a claim");
 
             assert!(
                 claim
@@ -295,7 +318,10 @@ mod tests {
         let properties = authorization("NTLM", &bytes);
         let arrival = StreamArrival::new(Arriving::Pushed, "https://x/in", &properties);
 
-        let claim = Ntlm.identify(&arrival).expect("read").expect("a claim");
+        let claim = Ntlm
+            .identify(&arrival)
+            .expect("the arrival should be read")
+            .expect("the arrival should carry a claim");
         let said = |name: &str| {
             claim
                 .evidence
@@ -322,7 +348,10 @@ mod tests {
         let properties = authorization("NTLM", &bytes);
         let arrival = StreamArrival::new(Arriving::Pushed, "https://x/in", &properties);
 
-        let claim = Ntlm.identify(&arrival).expect("read").expect("a claim");
+        let claim = Ntlm
+            .identify(&arrival)
+            .expect("the arrival should be read")
+            .expect("the arrival should carry a claim");
         let names: Vec<&str> = claim
             .evidence
             .iter()
@@ -339,16 +368,24 @@ mod tests {
         let older = authenticate_answering("jane", "PARTYX", "WS01", &[0x5A; 24]);
         let properties = authorization("NTLM", &older);
         let arrival = StreamArrival::new(Arriving::Pushed, "https://x/in", &properties);
-        let claim = Ntlm.identify(&arrival).expect("read").expect("a claim");
+        let claim = Ntlm
+            .identify(&arrival)
+            .expect("the arrival should be read")
+            .expect("the arrival should carry a claim");
         assert!(claim.evidence.iter().all(|(name, _)| name != TARGET));
 
         // The names read whole; only the NT response is made to point away.
         let mut astray = authenticate_answering("jane", "PARTYX", "WS01", &answering(None, false));
         // The NtChallengeResponse's BufferOffset, at 24 ([MS-NLMP] 2.2.1.3).
-        astray[24..28].copy_from_slice(&0x00FF_FFFFu32.to_le_bytes());
+        astray
+            .get_mut(24..28)
+            .expect("an AUTHENTICATE should hold its NT response's offset")
+            .copy_from_slice(&0x00FF_FFFFu32.to_le_bytes());
         let properties = authorization("NTLM", &astray);
         let arrival = StreamArrival::new(Arriving::Pushed, "https://x/in", &properties);
-        let failure = Ntlm.identify(&arrival).expect_err("astray");
+        let failure = Ntlm
+            .identify(&arrival)
+            .expect_err("a response pointing outside the message should be refused");
         assert!(failure.message.contains("NtChallengeResponse"), "{failure}");
     }
 
@@ -356,7 +393,10 @@ mod tests {
     fn the_handshakes_first_two_legs_ride_on_as_proofs_where_the_transport_kept_them() {
         let mut properties = authorization("NTLM", &authenticate("jane", "PARTYX", "WS01"));
         let arrival = StreamArrival::new(Arriving::Pushed, "https://x/in", &properties);
-        let claim = Ntlm.identify(&arrival).expect("read").expect("a claim");
+        let claim = Ntlm
+            .identify(&arrival)
+            .expect("the arrival should be read")
+            .expect("the arrival should carry a claim");
         assert_eq!(claim.proof(property::NTLM_NEGOTIATE), None);
 
         properties.push((
@@ -368,7 +408,10 @@ mod tests {
             " TlRMTVNTUAAC ".to_string(),
         ));
         let arrival = StreamArrival::new(Arriving::Pushed, "https://x/in", &properties);
-        let claim = Ntlm.identify(&arrival).expect("read").expect("a claim");
+        let claim = Ntlm
+            .identify(&arrival)
+            .expect("the arrival should be read")
+            .expect("the arrival should carry a claim");
 
         assert_eq!(claim.proof(property::NTLM_NEGOTIATE), Some("TlRMTVNTUAAB"));
         assert_eq!(claim.proof(property::NTLM_CHALLENGE), Some("TlRMTVNTUAAC"));
@@ -382,11 +425,19 @@ mod tests {
         negotiate.extend_from_slice(&[0; 20]);
         let properties = authorization("NTLM", &negotiate);
         let arrival = StreamArrival::new(Arriving::Pushed, "https://x/in", &properties);
-        assert!(Ntlm.identify(&arrival).expect("read").is_none());
+        assert!(
+            Ntlm.identify(&arrival)
+                .expect("the arrival should be read")
+                .is_none()
+        );
 
         let properties = [(HTTP_AUTHORIZATION.to_string(), "Bearer abc".to_string())];
         let arrival = StreamArrival::new(Arriving::Pushed, "https://x/in", &properties);
-        assert!(Ntlm.identify(&arrival).expect("read").is_none());
+        assert!(
+            Ntlm.identify(&arrival)
+                .expect("the arrival should be read")
+                .is_none()
+        );
     }
 
     #[test]
@@ -394,7 +445,9 @@ mod tests {
         let refused = |bytes: &[u8]| {
             let properties = authorization("NTLM", bytes);
             let arrival = StreamArrival::new(Arriving::Pushed, "https://x/in", &properties);
-            Ntlm.identify(&arrival).expect_err("refused").message
+            Ntlm.identify(&arrival)
+                .expect_err("the message should be refused")
+                .message
         };
 
         let challenge = Challenge::new(NEGOTIATE_UNICODE, [7; 8]).to_bytes();
@@ -404,10 +457,16 @@ mod tests {
 
     #[test]
     fn a_truncated_type_3_is_an_error_naming_where_it_stopped() {
-        let properties = authorization("NTLM", &authenticate("jane", "PARTYX", "WS01")[..40]);
+        let whole = authenticate("jane", "PARTYX", "WS01");
+        let cut = whole
+            .get(..40)
+            .expect("an AUTHENTICATE should be longer than forty bytes");
+        let properties = authorization("NTLM", cut);
         let arrival = StreamArrival::new(Arriving::Pushed, "https://x/in", &properties);
 
-        let failure = Ntlm.identify(&arrival).expect_err("truncated");
+        let failure = Ntlm
+            .identify(&arrival)
+            .expect_err("a truncated message should be refused");
 
         assert!(failure.message.contains("truncated"), "{failure}");
     }
@@ -417,7 +476,9 @@ mod tests {
         let properties = authorization("NTLM", b"not an NTLM message at all");
         let arrival = StreamArrival::new(Arriving::Pushed, "https://x/in", &properties);
 
-        let failure = Ntlm.identify(&arrival).expect_err("no signature");
+        let failure = Ntlm
+            .identify(&arrival)
+            .expect_err("a message without the NTLMSSP signature should be refused");
 
         assert!(failure.message.contains("NTLMSSP signature"), "{failure}");
     }
@@ -427,6 +488,10 @@ mod tests {
         let properties = authorization("NTLM", &authenticate("xmip", "", ""));
         let arrival = StreamArrival::new(Arriving::Scheduled, "https://share/out", &properties);
 
-        assert!(Ntlm.identify(&arrival).expect("read").is_none());
+        assert!(
+            Ntlm.identify(&arrival)
+                .expect("the arrival should be read")
+                .is_none()
+        );
     }
 }
